@@ -9,6 +9,7 @@ import {
 } from "@red-cup-engineering/metrologic/four";
 
 const admittedRules = new WeakSet();
+const ruleIds = new WeakMap();
 const kind = "signchain.rule";
 
 function conditionOf(input, position) {
@@ -76,11 +77,20 @@ function requireDerivationVersion(version) {
   if (version !== 1 && version !== 2) throw new TypeError("unsupported SignChain derivation version");
 }
 
+function ruleId(rule) {
+  let id = ruleIds.get(rule);
+  if (id === undefined) {
+    id = semanticId(rule);
+    ruleIds.set(rule, id);
+  }
+  return id;
+}
+
 function witnessOf(rule, version) {
   return Object.freeze({
     rule: rule.name,
     from: Object.freeze(rule.antecedent.map(condition => address(condition.cell))),
-    ...(version === 2 ? { ruleId: semanticId(rule) } : {}),
+    ...(version === 2 ? { ruleId: ruleId(rule) } : {}),
   });
 }
 
@@ -149,9 +159,12 @@ function indexConsequents(rules) {
   return index;
 }
 
+function candidatesFor(rules, goal) {
+  return (rules.get(address(goal.cell)) ?? []).filter(rule => covers(goal.atLeast, rule.consequent.reading));
+}
+
 function abduceIn(rules, index, goal) {
-  return Object.freeze((rules.get(address(goal.cell)) ?? [])
-    .filter(rule => covers(goal.atLeast, rule.consequent.reading))
+  return Object.freeze(candidatesFor(rules, goal)
     .map(rule => {
       const needed = Object.freeze(rule.antecedent.map(({ cell, atLeast }) => Object.freeze({
         cell, atLeast, status: covers(atLeast, readingAt(index, cell)) ? "present" : "missing",
@@ -169,6 +182,7 @@ function abduceIn(rules, index, goal) {
  * `depth-limit`, or `failed`. When support and opposition establish a claim jointly,
  * the derived node also carries their two proofs in `evidence.for` and `evidence.against`.
  * Combining the two lanes does not spend a rule-application level.
+ * Candidate rules carry the same `ruleId` as their forward derivation witnesses.
  */
 export function prove(rules, valuation, goal, { maxDepth = 16 } = {}) {
   if (!Number.isSafeInteger(maxDepth) || maxDepth < 0) {
@@ -186,12 +200,11 @@ function proveIn(rules, index, goal, path, depth, maxDepth) {
   if (covers(goal.atLeast, readingAt(index, goal.cell))) return Object.freeze({ source: "fact", claim });
   if (path.has(key)) return Object.freeze({ source: "cycle", claim });
   if (depth >= maxDepth) return Object.freeze({ source: "depth-limit", claim });
-  const candidates = abduceIn(rules, index, goal);
   const inside = new Set(path).add(key);
-  const children = candidates.map(candidate => {
-    const clauses = candidate.needed.map(clause => proveIn(rules, index, clause, inside, depth + 1, maxDepth));
+  const children = candidatesFor(rules, goal).map(candidate => {
+    const clauses = candidate.antecedent.map(clause => proveIn(rules, index, clause, inside, depth + 1, maxDepth));
     return Object.freeze({
-      rule: candidate.rule, clauses: Object.freeze(clauses),
+      rule: candidate.name, ruleId: ruleId(candidate), clauses: Object.freeze(clauses),
       satisfied: clauses.every(proved),
     });
   });
