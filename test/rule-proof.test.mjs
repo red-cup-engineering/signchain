@@ -61,3 +61,18 @@ test("reading aliases cannot disguise a cycle or disable the depth bound", () =>
     assert.throws(() => prove([circular], [], goal(a, "potential"), { maxDepth }), RangeError);
   }
 });
+
+test("backward candidates identify the same named rule as the forward witness", () => {
+  const observed = coordinate("observed"), missing = coordinate("missing"), result = coordinate("result");
+  const source = [cell(observed.subject, observed.predicate, observed.object, { for: ["observation"] })];
+  const rules = [observed, missing].map(premise =>
+    rule("shared name", [goal(premise, "potential")], consequence(result, "potential")));
+  const proof = prove(rules, source, goal(result, "held"));
+  const [present, absent] = proof.children;
+  assert.equal(present.rule, absent.rule);
+  assert.notEqual(present.ruleId, absent.ruleId);
+  assert.equal(present.satisfied, true);
+  assert.equal(absent.satisfied, false);
+  const conclusion = step(rules, source).find(value => value.subject === result.subject);
+  assert.equal(present.ruleId, conclusion.for[0].ruleId);
+});
