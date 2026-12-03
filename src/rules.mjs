@@ -5,7 +5,7 @@ import {
   hasFields, readSourceArray, readSourceRecord, semanticId,
 } from "@red-cup-engineering/semiotic-content-address-system";
 import {
-  isReading, knowledgeBottom, knowledgeLeqReading, sidesOfReading,
+  isReading, knowledgeBottom, knowledgeLeqReading, readingAs, sidesOfReading,
 } from "@red-cup-engineering/metrologic/four";
 
 const admittedRules = new WeakSet();
@@ -62,8 +62,13 @@ function readingAt(valuation, at) {
   return knowledgeReading(value);
 }
 
+// Rule identity retains the supplied reading names. Compare points in one
+// family so thresholds and consequences can use any admitted FOUR vocabulary.
+const covers = (threshold, reading) => knowledgeLeqReading(
+  readingAs("knowledge", threshold), readingAs("knowledge", reading));
+
 const holds = (rule, valuation) => rule.antecedent.every(({ cell, atLeast }) =>
-  knowledgeLeqReading(atLeast, readingAt(valuation, cell)));
+  covers(atLeast, readingAt(valuation, cell)));
 
 export const antecedentHolds = (rule, valuation) => holds(parseRule(rule), indexValuation(valuation));
 
@@ -131,17 +136,25 @@ export function firedRuleNames(rules, valuation) {
  * reported `present` (the valuation already reads at least the clause's threshold) or `missing`.
  */
 export function abduce(rules, valuation, goal) {
-  return abduceIn(parseRules(rules), indexValuation(valuation), conditionOf(goal, "atLeast"));
+  return abduceIn(indexConsequents(parseRules(rules)), indexValuation(valuation), conditionOf(goal, "atLeast"));
+}
+
+function indexConsequents(rules) {
+  const index = new Map();
+  for (const rule of rules) {
+    const key = address(rule.consequent.cell);
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(rule);
+  }
+  return index;
 }
 
 function abduceIn(rules, index, goal) {
-  const wanted = address(goal.cell);
-  return Object.freeze(rules
-    .filter(rule => address(rule.consequent.cell) === wanted
-      && knowledgeLeqReading(goal.atLeast, rule.consequent.reading))
+  return Object.freeze((rules.get(address(goal.cell)) ?? [])
+    .filter(rule => covers(goal.atLeast, rule.consequent.reading))
     .map(rule => {
       const needed = Object.freeze(rule.antecedent.map(({ cell, atLeast }) => Object.freeze({
-        cell, atLeast, status: knowledgeLeqReading(atLeast, readingAt(index, cell)) ? "present" : "missing",
+        cell, atLeast, status: covers(atLeast, readingAt(index, cell)) ? "present" : "missing",
       })));
       return Object.freeze({
         rule: rule.name, needed, satisfied: needed.every(clause => clause.status === "present"),
@@ -153,31 +166,55 @@ function abduceIn(rules, index, goal) {
  * Backward chaining: a proof tree for a goal `{ cell, atLeast }` by recursive abduction. The
  * root's `source` is `fact` (the valuation already reads it), `derived` (some candidate rule has
  * every clause proved; its `children` list each candidate with its clause proofs), `cycle`,
- * `depth-limit`, or `failed`.
+ * `depth-limit`, or `failed`. When support and opposition establish a claim jointly,
+ * the derived node also carries their two proofs in `evidence.for` and `evidence.against`.
+ * Combining the two lanes does not spend a rule-application level.
  */
 export function prove(rules, valuation, goal, { maxDepth = 16 } = {}) {
-  return proveIn(parseRules(rules), indexValuation(valuation), conditionOf(goal, "atLeast"), new Set(), 0, maxDepth);
+  if (!Number.isSafeInteger(maxDepth) || maxDepth < 0) {
+    throw new RangeError("a SignChain proof depth must be a nonnegative safe integer");
+  }
+  return proveIn(indexConsequents(parseRules(rules)), indexValuation(valuation),
+    conditionOf(goal, "atLeast"), new Set(), 0, maxDepth);
 }
+
+const proved = proof => proof.source === "fact" || proof.source === "derived";
 
 function proveIn(rules, index, goal, path, depth, maxDepth) {
   const claim = Object.freeze({ cell: goal.cell, atLeast: goal.atLeast });
-  const key = `${address(goal.cell)}\u0000${goal.atLeast}`;
-  if (knowledgeLeqReading(goal.atLeast, readingAt(index, goal.cell))) return Object.freeze({ source: "fact", claim });
+  const key = `${address(goal.cell)}\u0000${readingAs("knowledge", goal.atLeast)}`;
+  if (covers(goal.atLeast, readingAt(index, goal.cell))) return Object.freeze({ source: "fact", claim });
   if (path.has(key)) return Object.freeze({ source: "cycle", claim });
   if (depth >= maxDepth) return Object.freeze({ source: "depth-limit", claim });
   const candidates = abduceIn(rules, index, goal);
-  if (candidates.length === 0) return Object.freeze({ source: "failed", claim });
   const inside = new Set(path).add(key);
   const children = candidates.map(candidate => {
     const clauses = candidate.needed.map(clause => proveIn(rules, index, clause, inside, depth + 1, maxDepth));
     return Object.freeze({
       rule: candidate.rule, clauses: Object.freeze(clauses),
-      satisfied: clauses.every(clause => clause.source === "fact" || clause.source === "derived"),
+      satisfied: clauses.every(proved),
     });
   });
-  return Object.freeze({
-    source: children.some(child => child.satisfied) ? "derived" : "failed", claim, children: Object.freeze(children),
-  });
+  const alternatives = children.length ? { children: Object.freeze(children) } : {};
+  if (children.some(child => child.satisfied)) {
+    return Object.freeze({ source: "derived", claim, ...alternatives });
+  }
+
+  const [support, opposition] = sidesOfReading(goal.atLeast);
+  if (support && opposition) {
+    const proveLane = atLeast => proveIn(rules, index, { cell: goal.cell, atLeast }, inside, depth, maxDepth);
+    const forProof = proveLane("potential");
+    if (proved(forProof)) {
+      const againstProof = proveLane("active");
+      if (proved(againstProof)) {
+        return Object.freeze({
+          source: "derived", claim, ...alternatives,
+          evidence: Object.freeze({ for: forProof, against: againstProof }),
+        });
+      }
+    }
+  }
+  return Object.freeze({ source: "failed", claim, ...alternatives });
 }
 
 // Names exported by previous package releases.

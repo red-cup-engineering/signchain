@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { cell, knowledgeReading } from "@red-cup-engineering/signcell";
+import { abduce, always, prove, rule, step } from "@red-cup-engineering/signchain/rules";
+
+const coordinate = name => ({ subject: name, predicate: "rel", object: "target" });
+const goal = (cell, atLeast) => ({ cell, atLeast });
+const consequence = (cell, reading) => ({ cell, reading });
+
+test("backward proofs agree with forward closure on jointly established evidence", () => {
+  const a = coordinate("a"), b = coordinate("b");
+  const rules = [
+    always(a, "told true"),
+    always(a, "denied"),
+    rule("requires both", [goal(a, "both")], consequence(b, "true")),
+  ];
+  const forward = step(rules, step(rules, []));
+  assert.deepEqual(Object.fromEntries(forward.map(value => [value.subject, knowledgeReading(value)])),
+    { a: "stable", b: "potential" });
+  const result = prove(rules, [], goal(b, "held"), { maxDepth: 2 });
+  assert.equal(result.source, "derived");
+  const joined = result.children[0].clauses[0];
+  assert.equal(joined.claim.atLeast, "both");
+  assert.equal(joined.evidence.for.children[0].rule, rules[0].name);
+  assert.equal(joined.evidence.against.children[0].rule, rules[1].name);
+  assert.equal(prove(rules, [], goal(b, "held"), { maxDepth: 1 }).source, "failed");
+});
+
+test("backward proofs join retained facts with a newly derived lane", () => {
+  const a = coordinate("a");
+  const evidence = [cell(a.subject, a.predicate, a.object, { for: ["observed"] })];
+  const opposition = always(a, "told false");
+  const proof = prove([opposition], evidence, goal(a, "contested"), { maxDepth: 1 });
+  assert.equal(proof.source, "derived");
+  assert.equal(proof.evidence.for.source, "fact");
+  assert.equal(proof.evidence.against.source, "derived");
+  assert.equal(prove([opposition], evidence, goal(a, "contested"), { maxDepth: 0 }).source, "depth-limit");
+  assert.equal(prove([opposition], evidence, goal(a, "held"), { maxDepth: 0 }).source, "fact");
+});
+
+test("mixed-family abduction keeps original thresholds and direct ways to prove the goal", () => {
+  const a = coordinate("a"), b = coordinate("b");
+  const given = cell(a.subject, a.predicate, a.object, { for: ["observed"] });
+  const direct = rule("direct", [goal(a, "told true")], consequence(b, "contested"));
+  assert.deepEqual(abduce([direct], [given], goal(b, "stable")), [{
+    rule: "direct", needed: [{ ...goal(a, "told true"), status: "present" }], satisfied: true,
+  }]);
+  const proof = prove([direct], [given], goal(b, "both"), { maxDepth: 1 });
+  assert.equal(proof.children[0].rule, "direct");
+  assert.equal(proof.children[0].clauses[0].claim.atLeast, "told true");
+  assert.equal(proof.evidence, undefined);
+});
+
+test("reading aliases cannot disguise a cycle or disable the depth bound", () => {
+  const a = coordinate("a");
+  const circular = rule("circular", [goal(a, "true")], consequence(a, "held"));
+  const result = prove([circular], [], goal(a, "potential"));
+  assert.equal(result.source, "failed");
+  assert.equal(result.children[0].clauses[0].source, "cycle");
+  for (const maxDepth of [-1, 0.5, Infinity, NaN, "16"]) {
+    assert.throws(() => prove([circular], [], goal(a, "potential"), { maxDepth }), RangeError);
+  }
+});
