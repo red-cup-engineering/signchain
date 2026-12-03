@@ -22,8 +22,8 @@ A repair supersedes the live opposed evidence it cites. Previously unseen eviden
 Use Node.js 24.2 or later. Install the candidate archive in a consumer directory.
 
 ```sh
-npm install ./red-cup-engineering-signchain-0.7.0-dev.0.tgz --registry=https://registry.561.group/
-node --test "$PWD/node_modules/@red-cup-engineering/signchain/test/receiving.test.mjs"
+npm install ./red-cup-engineering-signchain-0.7.1-dev.0.tgz --registry=https://registry.561.group/
+node --test "$PWD"/node_modules/@red-cup-engineering/signchain/test/*.test.mjs
 ```
 
 Run `pnpm test` from a source checkout after installing the selected dependencies. Refer to [implementation and acceptance tests](content/implementation.md) for the requirements and [requirements](requirements/) for peer comparison.
