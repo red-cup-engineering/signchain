@@ -55,7 +55,11 @@
     "node": ">=24.2.0"
   },
   "packageManager": "pnpm@11.28.5",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "receivingTests": [
+    "test/receiving.test.mjs",
     "test/rule-proof.test.mjs"
   ]
 }
