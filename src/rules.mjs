@@ -178,6 +178,7 @@ export function firedRuleNames(rules, valuation) {
  * The goal is `{ cell, atLeast }`: the cell and the least reading wanted of it. A rule is a
  * candidate when its consequent is that cell at a reading covering `atLeast`; each of its clauses is
  * reported `present` (the valuation already reads at least the clause's threshold) or `missing`.
+ * Candidates sharing a displayed name retain the forward witness's rule identity.
  */
 export function abduce(rules, valuation, goal) {
   const family = parseRules(rules), versions = versionsOf(family);
@@ -201,15 +202,18 @@ function candidatesFor(rules, goal) {
 }
 
 function abduceIn(rules, index, goal, exact) {
-  return Object.freeze(candidatesFor(rules, goal)
-    .map(rule => {
-      const needed = Object.freeze(rule.antecedent.map(({ cell, atLeast }) => Object.freeze({
-        cell, atLeast, status: covers(atLeast, readingAt(index, cell)) ? "present" : "missing",
-      })));
-      return Object.freeze({
-        rule: rule.name, ...exact.get(rule), needed, satisfied: needed.every(clause => clause.status === "present"),
-      });
-    }));
+  const candidates = candidatesFor(rules, goal);
+  const uses = new Map();
+  for (const { name } of candidates) uses.set(name, (uses.get(name) ?? 0) + 1);
+  return Object.freeze(candidates.map(rule => {
+    const needed = Object.freeze(rule.antecedent.map(({ cell, atLeast }) => Object.freeze({
+      cell, atLeast, status: covers(atLeast, readingAt(index, cell)) ? "present" : "missing",
+    })));
+    const commitment = exact.get(rule) ?? (uses.get(rule.name) > 1 ? ruleCommitment(rule, 2) : {});
+    return Object.freeze({
+      rule: rule.name, ...commitment, needed, satisfied: needed.every(clause => clause.status === "present"),
+    });
+  }));
 }
 
 /**

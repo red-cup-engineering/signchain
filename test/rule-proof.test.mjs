@@ -77,6 +77,20 @@ test("backward candidates identify the same named rule as the forward witness", 
   assert.equal(present.ruleId, conclusion.for[0].ruleId);
 });
 
+test("abduction distinguishes licensed alternatives with the same name and premises", () => {
+  const observed = coordinate("observed"), result = coordinate("result");
+  const seed = [cell(observed.subject, observed.predicate, observed.object, { for: ["observation"] })];
+  const family = ["held", "both"].map(reading =>
+    rule("shared name", [goal(observed, "potential")], consequence(result, reading)));
+  const candidates = abduce(family, seed, goal(result, "potential"));
+  assert.deepEqual(candidates[0].needed, candidates[1].needed);
+  assert(candidates.every(candidate => candidate.satisfied));
+  assert.notEqual(candidates[0].ruleId, candidates[1].ruleId);
+  assert.deepEqual(new Set(candidates.map(candidate => candidate.ruleId)),
+    new Set(fire(family, seed)[0].for.map(witness => witness.ruleId)));
+  assert.equal(abduce(family, seed, goal(result, "both"))[0].ruleId, undefined);
+});
+
 test("coincident rule IDs retain each exact authored rule in both directions", () => {
   const result = coordinate("result");
   const observed = coordinate("café");
