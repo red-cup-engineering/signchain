@@ -22,6 +22,12 @@ The replicated library was introduced in the local 0.7 candidate. Its v1 event d
 
 `fireRule` builds a valuation by admitting cells and joining duplicate predications. `fireRuleIn` accepts a caller-owned index and admits each consulted entry under its own cell address. A missing premise has the least knowledge reading. Each threshold must hold before the consequent is projected. Version 1 derivations retain the original name and premise trace. Version 2 also commits to the admitted rule. SignCraft uses that trace during settlement. SignGraph receives the evidence order and the existing token-frame and schema projections. Schema composition denotes an equal codomain/domain cut, and the host separately binds a source to its typed operation and authorized effect.
 
+When exactly distinct rule carriers share one semantic ID, their version-3
+witnesses keep both the semantic `ruleId` and the exact `ruleExact` commitment.
+Rule-family firing, backward proof and abduction use the same selection.
+Repeated copies of the same exact rule retain version-2 witness identity.
+Single-rule callers can select the witness edition explicitly.
+
 ## Acceptance tests
 
 The replacement has 26 runtime modules and 6,573 lines, 372 fewer lines than the inherited checkout. It preserves the existing leaf exports. The source package suite passed 12 checks in an isolated checkout with the selected supplier archives installed. An isolated install exercised seven shipped receiving tests. The SignGraph and SignCraft receiving suites passed all 17 checks with the evidence and rule rewrite installed, including exact witness recovery from a typed relation page, oriented proof routes and settlement from an admitted articulation.

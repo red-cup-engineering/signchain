@@ -2,7 +2,7 @@ import {
   address, admitCell, admitTriple, cell, cellSet, knowledgeReading, merge, mergeCellSets,
 } from "@red-cup-engineering/signcell";
 import {
-  hasFields, readSourceArray, readSourceRecord, semanticId,
+  exactIdentity, hasFields, readSourceArray, readSourceRecord, semanticId,
 } from "@red-cup-engineering/semiotic-content-address-system";
 import {
   isReading, knowledgeBottom, knowledgeLeqReading, readingAs, sidesOfReading,
@@ -10,6 +10,7 @@ import {
 
 const admittedRules = new WeakSet();
 const ruleIds = new WeakMap();
+const exactRuleIds = new WeakMap();
 const kind = "signchain.rule";
 
 function conditionOf(input, position) {
@@ -74,7 +75,7 @@ const holds = (rule, valuation) => rule.antecedent.every(({ cell, atLeast }) =>
 export const antecedentHolds = (rule, valuation) => holds(parseRule(rule), indexValuation(valuation));
 
 function requireDerivationVersion(version) {
-  if (version !== 1 && version !== 2) throw new TypeError("unsupported SignChain derivation version");
+  if (![1, 2, 3].includes(version)) throw new TypeError("unsupported SignChain derivation version");
 }
 
 function ruleId(rule) {
@@ -86,15 +87,45 @@ function ruleId(rule) {
   return id;
 }
 
+function exactRuleId(rule) {
+  let id = exactRuleIds.get(rule);
+  if (id === undefined) {
+    id = exactIdentity(rule);
+    exactRuleIds.set(rule, id);
+  }
+  return id;
+}
+
+function versionsOf(rules) {
+  const first = new Map(), colliding = new Set();
+  for (const rule of rules) {
+    const semantic = ruleId(rule), original = first.get(semantic);
+    if (original === undefined) first.set(semantic, rule);
+    else if (original !== rule && !colliding.has(semantic) && exactRuleId(original) !== exactRuleId(rule))
+      colliding.add(semantic);
+  }
+  return Object.freeze(rules.map(rule => colliding.has(ruleId(rule)) ? 3 : 2));
+}
+
+/** Select exact commitments for every rule in a semantically coinciding family. */
+export const ruleDerivationVersions = input => versionsOf(parseRules(input));
+
+function ruleCommitment(rule, version) {
+  return {
+    ...(version >= 2 ? { ruleId: ruleId(rule) } : {}),
+    ...(version === 3 ? { ruleExact: exactRuleId(rule) } : {}),
+  };
+}
+
 function witnessOf(rule, version) {
   return Object.freeze({
     rule: rule.name,
     from: Object.freeze(rule.antecedent.map(condition => address(condition.cell))),
-    ...(version === 2 ? { ruleId: ruleId(rule) } : {}),
+    ...ruleCommitment(rule, version),
   });
 }
 
-/** Project the original v1 premise trace or v2 full rule commitment. */
+/** Project the original v1 premise trace, v2 semantic rule ID or v3 exact rule commitment. */
 export function derivation(input, version = 2) {
   requireDerivationVersion(version);
   return witnessOf(parseRule(input), version);
@@ -122,7 +153,10 @@ export function fireRule(input, valuation, version = 2) {
   return fireRuleIn(input, indexValuation(valuation), version);
 }
 
-const consequences = (rules, index) => cellSet(parseRules(rules).flatMap(rule => applyRule(rule, index, 2)));
+function consequences(input, valuation) {
+  const rules = parseRules(input), versions = versionsOf(rules);
+  return cellSet(rules.flatMap((rule, index) => applyRule(rule, valuation, versions[index])));
+}
 
 export function fire(rules, valuation) {
   return consequences(rules, indexValuation(valuation));
@@ -146,7 +180,10 @@ export function firedRuleNames(rules, valuation) {
  * reported `present` (the valuation already reads at least the clause's threshold) or `missing`.
  */
 export function abduce(rules, valuation, goal) {
-  return abduceIn(indexConsequents(parseRules(rules)), indexValuation(valuation), conditionOf(goal, "atLeast"));
+  const family = parseRules(rules), versions = versionsOf(family);
+  const exact = new Map(family.flatMap((rule, index) =>
+    versions[index] === 3 ? [[rule, ruleCommitment(rule, 3)]] : []));
+  return abduceIn(indexConsequents(family), indexValuation(valuation), conditionOf(goal, "atLeast"), exact);
 }
 
 function indexConsequents(rules) {
@@ -163,14 +200,14 @@ function candidatesFor(rules, goal) {
   return (rules.get(address(goal.cell)) ?? []).filter(rule => covers(goal.atLeast, rule.consequent.reading));
 }
 
-function abduceIn(rules, index, goal) {
+function abduceIn(rules, index, goal, exact) {
   return Object.freeze(candidatesFor(rules, goal)
     .map(rule => {
       const needed = Object.freeze(rule.antecedent.map(({ cell, atLeast }) => Object.freeze({
         cell, atLeast, status: covers(atLeast, readingAt(index, cell)) ? "present" : "missing",
       })));
       return Object.freeze({
-        rule: rule.name, needed, satisfied: needed.every(clause => clause.status === "present"),
+        rule: rule.name, ...exact.get(rule), needed, satisfied: needed.every(clause => clause.status === "present"),
       });
     }));
 }
@@ -188,13 +225,15 @@ export function prove(rules, valuation, goal, { maxDepth = 16 } = {}) {
   if (!Number.isSafeInteger(maxDepth) || maxDepth < 0) {
     throw new RangeError("a SignChain proof depth must be a nonnegative safe integer");
   }
-  return proveIn(indexConsequents(parseRules(rules)), indexValuation(valuation),
-    conditionOf(goal, "atLeast"), new Set(), 0, maxDepth);
+  const family = parseRules(rules), versions = versionsOf(family);
+  const commitments = new Map(family.map((rule, index) => [rule, ruleCommitment(rule, versions[index])]));
+  return proveIn(indexConsequents(family), indexValuation(valuation),
+    conditionOf(goal, "atLeast"), new Set(), 0, maxDepth, commitments);
 }
 
 const proved = proof => proof.source === "fact" || proof.source === "derived";
 
-function proveIn(rules, index, goal, path, depth, maxDepth) {
+function proveIn(rules, index, goal, path, depth, maxDepth, commitments) {
   const claim = Object.freeze({ cell: goal.cell, atLeast: goal.atLeast });
   const key = `${address(goal.cell)}\u0000${readingAs("knowledge", goal.atLeast)}`;
   if (covers(goal.atLeast, readingAt(index, goal.cell))) return Object.freeze({ source: "fact", claim });
@@ -202,9 +241,9 @@ function proveIn(rules, index, goal, path, depth, maxDepth) {
   if (depth >= maxDepth) return Object.freeze({ source: "depth-limit", claim });
   const inside = new Set(path).add(key);
   const children = candidatesFor(rules, goal).map(candidate => {
-    const clauses = candidate.antecedent.map(clause => proveIn(rules, index, clause, inside, depth + 1, maxDepth));
+    const clauses = candidate.antecedent.map(clause => proveIn(rules, index, clause, inside, depth + 1, maxDepth, commitments));
     return Object.freeze({
-      rule: candidate.name, ruleId: ruleId(candidate), clauses: Object.freeze(clauses),
+      rule: candidate.name, ...commitments.get(candidate), clauses: Object.freeze(clauses),
       satisfied: clauses.every(proved),
     });
   });
@@ -215,7 +254,7 @@ function proveIn(rules, index, goal, path, depth, maxDepth) {
 
   const [support, opposition] = sidesOfReading(goal.atLeast);
   if (support && opposition) {
-    const proveLane = atLeast => proveIn(rules, index, { cell: goal.cell, atLeast }, inside, depth, maxDepth);
+    const proveLane = atLeast => proveIn(rules, index, { cell: goal.cell, atLeast }, inside, depth, maxDepth, commitments);
     const forProof = proveLane("potential");
     if (proved(forProof)) {
       const againstProof = proveLane("active");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { cell, knowledgeReading } from "@red-cup-engineering/signcell";
-import { abduce, always, prove, rule, step } from "@red-cup-engineering/signchain/rules";
+import { abduce, always, derivation, fire, prove, rule, ruleDerivationVersions, step } from "@red-cup-engineering/signchain/rules";
 
 const coordinate = name => ({ subject: name, predicate: "rel", object: "target" });
 const goal = (cell, atLeast) => ({ cell, atLeast });
@@ -75,4 +75,24 @@ test("backward candidates identify the same named rule as the forward witness", 
   assert.equal(absent.satisfied, false);
   const conclusion = step(rules, source).find(value => value.subject === result.subject);
   assert.equal(present.ruleId, conclusion.for[0].ruleId);
+});
+
+test("coincident rule IDs retain each exact authored rule in both directions", () => {
+  const result = coordinate("result");
+  const observed = coordinate("café");
+  const seed = [cell(observed.subject, observed.predicate, observed.object, { for: ["observed"] })];
+  const rules = [observed, coordinate("cafe\u0301")].map(premise =>
+    rule("same rule name", [goal(premise, "held")], consequence(result, "held")));
+  assert.deepEqual(ruleDerivationVersions([rules[0], rules[0]]), [2, 2]);
+  assert.deepEqual(ruleDerivationVersions(rules), [3, 3]);
+  assert.deepEqual(derivation(rules[0], 2), derivation(rules[1], 2));
+  const exact = rules.map(candidate => derivation(candidate, 3));
+  assert.notEqual(exact[0].ruleExact, exact[1].ruleExact);
+  assert.equal(exact[0].ruleId, exact[1].ruleId);
+  assert.deepEqual(new Set(fire(rules, seed)[0].for.map(witness => witness.ruleExact)),
+    new Set(exact.map(witness => witness.ruleExact)));
+  assert.deepEqual(prove(rules, seed, goal(result, "held")).children.map(candidate => candidate.ruleExact),
+    exact.map(witness => witness.ruleExact));
+  assert.deepEqual(abduce(rules, seed, goal(result, "held")).map(candidate => candidate.ruleExact),
+    exact.map(witness => witness.ruleExact));
 });
